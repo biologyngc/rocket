@@ -1,6 +1,6 @@
 # Rocket Práctica
 
-Juego 3D en el navegador para practicar mecánicas estilo Rocket League: carro tipo Fennec, boost, saltos, flips, paredes, modos de entrenamiento y partido contra un bot.
+Juego 3D en el navegador para practicar mecánicas estilo Rocket League: carro tipo Fennec, boost, saltos, flips, paredes, modos de entrenamiento y partido contra un bot (Fácil, Normal, Difícil e Imposible: boost infinito, lee la trayectoria del balón, hace aéreos y dirige sus tiros a tu portería).
 
 ## Cómo jugar
 

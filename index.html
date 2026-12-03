@@ -119,7 +119,7 @@ table.binds .k.wait{border-color:var(--boost);color:var(--boost)}
     </div>
     <div class="row">
       <label class="small" for="botlvl">Nivel del bot</label>
-      <select id="botlvl"><option value="0">Fácil</option><option value="1" selected>Normal</option><option value="2">Difícil</option></select>
+      <select id="botlvl"><option value="0">Fácil</option><option value="1" selected>Normal</option><option value="2">Difícil</option><option value="3">Imposible</option></select>
       <span style="flex:1"></span>
       <button class="btn" id="resumeBtn" hidden>Continuar</button>
       <button class="btn" id="helpBtn">Controles</button>
@@ -837,10 +837,101 @@ function readInput(){
 }
 
 // ===== Bot =====
+// Trayectoria del balón (gravedad, arrastre, rebotes en piso, techo y paredes) cada 1/60 s, hasta 3 s
+const PRED=Array.from({length:181},()=>new V());
+function predictBall(){
+  const p=_u.copy(ball.pos), v=_t.copy(ball.vel), h=1/60;
+  PRED[0].copy(p);
+  for(let i=1;i<PRED.length;i++){
+    v.y-=G*h; v.multiplyScalar(1-0.03*h); p.addScaledVector(v,h);
+    if(p.y<BALL_R){ p.y=BALL_R; if(v.y<0) v.y=-v.y*0.6; }
+    if(p.y>AH-BALL_R){ p.y=AH-BALL_R; if(v.y>0) v.y=-v.y*0.6; }
+    if(Math.abs(p.x)>AX-BALL_R){ p.x=Math.sign(p.x)*(AX-BALL_R); v.x*=-0.6; }
+    const inGoal=Math.abs(p.x)<GOAL_W-BALL_R&&p.y<GOAL_H-BALL_R;
+    if(!inGoal&&Math.abs(p.z)>AZ-BALL_R){ p.z=Math.sign(p.z)*(AZ-BALL_R); v.z*=-0.6; }
+    PRED[i].copy(p);
+  }
+}
+// Punto donde debe estar el centro del carro para mandar el balón hacia la portería del jugador
+function aimPoint(p,o){ const sx=clamp(p.x*0.3,-600,600)-p.x, sz=-5300-p.z, sl=Math.hypot(sx,sz); return o.set(p.x-sx/sl*110,p.y-25,p.z-sz/sl*110); }
+// Aceleración constante que hace falta para estar en P dentro de t segundos (descontando la gravedad)
+const _h=new V(), _acc=new V();
+function aerialAccel(car,P,t,fromGround){
+  const vy=fromGround?car.vel.y+550:car.vel.y, py=fromGround?car.pos.y+60:car.pos.y;
+  return _acc.set(2*(P.x-car.pos.x-car.vel.x*t)/(t*t),2*(P.y-py-vy*t)/(t*t)+G,2*(P.z-car.pos.z-car.vel.z*t)/(t*t));
+}
+// Nivel Imposible: boost infinito, lee la trayectoria del balón, hace aéreos, flips al balón y dirige los tiros
+function botImpossible(bot,dt,c,ai){
+  predictBall();
+  const sp=bot.vel.length(), fwd=bot.fwd(_a), lf=bot.left(_b);
+  const angTo=(x,z)=>{ const dx=x-bot.pos.x, dz=z-bot.pos.z; return Math.atan2(dx*lf.x+dz*lf.z,dx*fwd.x+dz*fwd.z); };
+  // primer punto de la trayectoria al que el bot llega a tiempo (por tierra o por aire)
+  let hit=null, ht=0, air=false;
+  for(let i=6;i<PRED.length;i+=2){
+    const p=PRED[i], t=i/60, d=Math.hypot(p.x-bot.pos.x,p.z-bot.pos.z)-130;
+    const reach=Math.min(2300,sp+1000*t)*t+(sp>1500?0:-150);
+    if(p.y<180&&d<=reach){ hit=p; ht=t; break; }
+    if(p.y>=280&&p.y<1700&&t>0.35&&bot.grounded&&aerialAccel(bot,aimPoint(p,_h),t,true).length()<850){ hit=p; ht=t; air=true; break; }
+  }
+  if(!hit){ hit=PRED[PRED.length-1]; ht=3; }
+  // a dónde tirar: la portería del jugador (z negativa); si el balón va a su propia portería, primero despejar
+  const gx=clamp(hit.x*0.3,-600,600), gz=-5300;
+  const ax=gx-hit.x, az=gz-hit.z, al=Math.hypot(ax,az);
+  let tx=hit.x-ax/al*150, tz=hit.z-az/al*150;
+  const wrongSide=bot.pos.z<hit.z-150;                    // el balón está entre el bot y su portería
+  if(wrongSide){ tx=hit.x+(hit.x>bot.pos.x?-350:350); tz=Math.min(4900,hit.z+700); }
+  const ang=angTo(tx,tz), dGround=Math.hypot(tx-bot.pos.x,tz-bot.pos.z);
+  c.throttle=1; c.steer=clamp(-ang*4,-1,1); c.stickX=c.steer;
+  if(Math.abs(ang)>1.6&&sp>600&&bot.grounded) c.slide=true;
+  if(Math.abs(ang)<0.5&&sp<2290) c.boost=true;
+  // llegar a tiempo: si va a llegar antes que el balón, frena un poco (no se pasa de largo)
+  if(!wrongSide&&!air&&dGround<sp*ht*0.6&&ht>0.6&&sp>900){ c.boost=false; c.throttle=0.2; }
+  if(ai.phase===0&&bot.grounded&&!wrongSide){
+    const dball=Math.hypot(ball.pos.x-bot.pos.x,ball.pos.z-bot.pos.z), abl=Math.abs(angTo(ball.pos.x,ball.pos.z));
+    if(air&&ht<2.2&&Math.abs(angTo(hit.x,hit.z))<0.35){ ai.phase=3; ai.t=0; ai.T=ht; }
+    else if(dball<520&&ball.pos.y<200&&sp>900&&abl<0.3){ ai.phase=2; ai.t=0; }
+    else if(dball<340&&ball.pos.y>170&&ball.pos.y<480&&abl<0.5){ ai.phase=1; ai.t=0; }
+  }
+  if(ai.phase){
+    ai.t+=dt;
+    if(ai.phase===1){ c.jump=ai.t<0.2; if(ai.t>0.4&&bot.grounded) ai.phase=0; }
+    else if(ai.phase===2){ c.jump=ai.t<0.05||(ai.t>0.1&&ai.t<0.16); c.boost=ai.t<0.1; if(ai.t>0.1){ c.stickY=1; c.stickX=0; c.dodgeY=1; c.dodgeX=0; } if(ai.t>1&&bot.grounded) ai.phase=0; }
+    else {                                                // aéreo: llegar al punto de choque justo a tiempo
+      const tr=Math.max(0.05,ai.T-ai.t), idx=Math.min(PRED.length-1,Math.round(tr*60));
+      const a=aerialAccel(bot,aimPoint(PRED[idx],_h),tr,false), am=a.length();
+      const d=am>1?a.divideScalar(am):_g.copy(ball.pos).sub(bot.pos).normalize();
+      const f=bot.fwd(_a), u=bot.up(_c), l=bot.left(_b);
+      c.jump=ai.t<0.2; c.boost=ai.t>0.05&&d.dot(f)>0.85&&am>250;
+      c.stickY=clamp(-d.dot(u)*5,-1,1); c.stickX=clamp(-d.dot(l)*5,-1,1); c.roll=clamp(-l.y*1.5,-1,1); c.steer=c.stickX;
+      if(ai.t>0.3&&bot.grounded||ai.t>ai.T+0.6) ai.phase=0;
+    }
+    if(ai.t>3) ai.phase=0;
+  } else if(!bot.grounded){
+    const f=bot.fwd(_a), l=bot.left(_b);
+    c.stickY=clamp(f.y*2,-1,1); c.roll=clamp(-l.y*2,-1,1); c.stickX=0;
+  }
+  return c;
+}
+// Imposible: cada toque del bot sale dirigido a la portería del jugador, rápido y a una esquina
+function aimBotShot(){
+  const v=ball.vel, hs=Math.hypot(v.x,v.z);
+  const tx=ball.pos.x>0?-650:650, tz=-AZ-300, dx=tx-ball.pos.x, dz=tz-ball.pos.z, dl=Math.hypot(dx,dz);
+  if(dz>-300) return;                                     // si no va hacia la portería del jugador, no lo toca
+  const s=Math.max(hs,2200), k=0.8;
+  v.x=v.x*(1-k)+dx/dl*s*k; v.z=v.z*(1-k)+dz/dl*s*k;
+  v.y=clamp(v.y,150,dl/s*0.5*G+150);                     // un poco alto para que no lo puedas bloquear fácil
+}
 function botInput(bot,dt){
   const c=emptyInput();
   if(game.state!=='play') return c;
   const lvl=game.botLevel, ai=bot.ai||(bot.ai={phase:0,t:0});
+  if(lvl===3){
+    const sp=bot.vel.length();
+    ai.slow=sp<150&&bot.grounded?(ai.slow||0)+dt:0;
+    if(ai.slow>0.8){ ai.rev=0.6; ai.slow=0; }
+    if(ai.rev>0){ ai.rev-=dt; c.throttle=-1; return c; }
+    return botImpossible(bot,dt,c,ai);
+  }
   const bp=ball.pos, dist=bot.pos.distanceTo(bp);
   const tp=Math.min(1.4,dist/Math.max(1000,bot.vel.length()+400));
   const px=clamp(bp.x+ball.vel.x*tp,-3800,3800), pz=clamp(bp.z+ball.vel.z*tp,-4900,4900);
@@ -929,7 +1020,7 @@ function startMode(m){
   resetPads(); blast.visible=false;
   setBot(m==='match');
   if(m==='free'){ player.reset(0,-2500,0,100); player.unlimited=game.freeUnlimited; resetBall(0,BALL_R+400,0); message('Juego libre','T lanza el balón · U boost ilimitado',2.2); }
-  else if(m==='match'){ game.clock=300; game.overtime=false; player.unlimited=false; bot.unlimited=false; kickoff(); }
+  else if(m==='match'){ game.clock=300; game.overtime=false; player.unlimited=false; bot.unlimited=game.botLevel===3; kickoff(); }
   else { player.unlimited=true; newAttempt(); }
 }
 function kickoff(){
@@ -1014,7 +1105,7 @@ function tick(dt){
   if(ball.active){
     if(collideCarBall(player,game.time)){ game.touched=true;
       if(game.mode==='aerial'&&!game.aerialDone&&!player.grounded&&ball.pos.y>350){ game.aerialDone=true; game.stats.b++; message('','Toque aéreo',0.8); } }
-    if(bot.active) collideCarBall(bot,game.time);
+    if(bot.active&&collideCarBall(bot,game.time)&&game.botLevel===3) aimBotShot();
   }
   if(bot.active) collideCars(player,bot,game.time);
   for(const car of [player,bot]) if(car.demoed>0){ car.demoed-=dt; if(car.demoed<=0) respawn(car); }
@@ -1077,7 +1168,7 @@ function updateHud(dt,fps){
   else if(m==='shots') info=`<b>Tiros</b><br>Goles ${st.a} / ${st.c} · T siguiente`;
   else if(m==='aerial') info=`<b>Aéreos</b><br>Goles ${st.a} · Toques aéreos ${st.b} · Intentos ${st.c}`;
   else if(m==='keeper') info=`<b>Portero</b><br>Atajadas ${st.a} / ${st.c}`;
-  else info=`<b>Partido vs bot</b><br>Nivel: ${['Fácil','Normal','Difícil'][game.botLevel]}`;
+  else info=`<b>Partido vs bot</b><br>Nivel: ${['Fácil','Normal','Difícil','Imposible'][game.botLevel]}`;
   if(hudEls.info._h!==info){ hudEls.info.innerHTML=info; hudEls.info._h=info; }
   hudEls.fps.textContent=fps+' FPS';
   const sp=player.vel.length();
