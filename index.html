@@ -897,7 +897,8 @@ loadModel('fennec',gltf=>{
   const base=fitCarModel(gltf.scene);
   for(const car of [player,bot]){
     const m=base.clone(true);
-    if(car.team==='orange') m.traverse(o=>{ if(o.isMesh&&/body/i.test(o.material.name)){ o.material=o.material.clone(); o.material.color.setHex(0xff6a10); } });
+    // el .glb comprimido renombra el material (PaletteMaterial…) y pone el color en una textura: se busca también por el nombre de la malla
+    if(car.team==='orange') m.traverse(o=>{ if(o.isMesh&&(/body/i.test(o.material.name)||/body/i.test(o.name))){ o.material=o.material.clone(); o.material.map=null; o.material.color.setHex(0xff6a10); o.material.needsUpdate=true; } });
     car.mesh.prim.visible=false; car.mesh.add(m);
   }
 });
